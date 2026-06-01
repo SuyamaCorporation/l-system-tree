@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>L-system 樹生成 — アプリ工場 #196</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { font-family: -apple-system, "Hiragino Sans", "Yu Gothic", sans-serif; }
+  canvas { background: #0b1020; display: block; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+  input[type="range"] { accent-color: #34d399; }
+  input[type="color"] { height: 36px; border-radius: 8px; border: 1px solid #334155; background: transparent; cursor: pointer; }
+</style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-emerald-950 via-slate-900 to-teal-950 text-emerald-50">
+
+<header class="text-center py-8 px-4">
+  <h1 class="text-4xl md:text-5xl font-bold mb-3 drop-shadow-lg">🌿 L-system 樹生成</h1>
+  <p class="text-emerald-200 text-lg">文字列書き換え規則から枝分かれの植物を描く</p>
+  <div class="mt-2 inline-block text-xs bg-white/15 px-3 py-1 rounded-full">アプリ工場 #196</div>
+</header>
+
+<main class="max-w-5xl mx-auto px-4 py-4">
+  <div class="grid md:grid-cols-[600px_1fr] gap-6">
+    <section class="flex flex-col items-center">
+      <canvas id="cv" width="600" height="600" aria-label="L-system 描画キャンバス"></canvas>
+      <div class="mt-3 flex flex-wrap gap-2 justify-center">
+        <button id="generate" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg shadow" aria-label="生成">▶ 生成</button>
+        <button id="reset" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg shadow" aria-label="リセット">⟲ リセット</button>
+      </div>
+    </section>
+
+    <aside class="space-y-4">
+      <div class="bg-slate-800/70 backdrop-blur rounded-2xl shadow-xl p-5">
+        <h2 class="text-lg font-bold mb-3">⚙️ パラメータ</h2>
+        <label class="block mb-3 text-sm">
+          反復回数: <span id="iterVal" class="font-mono text-emerald-300">4</span>
+          <input id="iter" type="range" min="1" max="6" step="1" value="4" class="w-full" aria-label="反復回数">
+        </label>
+        <label class="block mb-3 text-sm">
+          角度°: <span id="angVal" class="font-mono text-emerald-300">25</span>
+          <input id="ang" type="range" min="10" max="45" step="0.5" value="25" class="w-full" aria-label="分岐角度">
+        </label>
+        <label class="block mb-3 text-sm">
+          線幅: <span id="lwVal" class="font-mono text-emerald-300">1.5</span>
+          <input id="lw" type="range" min="0.5" max="4" step="0.1" value="1.5" class="w-full" aria-label="線幅">
+        </label>
+        <label class="block mb-1 text-sm">線色</label>
+        <input id="color" type="color" value="#86efac" class="w-full" aria-label="線色">
+      </div>
+
+      <div class="bg-slate-800/70 backdrop-blur rounded-2xl shadow-xl p-5">
+        <h2 class="text-lg font-bold mb-3">✨ プリセット</h2>
+        <div class="grid grid-cols-1 gap-2" id="presets"></div>
+      </div>
+
+      <div class="bg-slate-800/70 backdrop-blur rounded-2xl shadow-xl p-4 text-xs text-emerald-100/80">
+        <p>公理と規則を反復書き換え。<span class="font-mono">F</span>=前進 / <span class="font-mono">+−</span>=回転 / <span class="font-mono">[ ]</span>=分岐スタック</p>
+      </div>
+    </aside>
+  </div>
+</main>
+
+<footer class="text-center text-emerald-100/60 text-sm py-8">アプリ工場 #196 · MIT License</footer>
+
+<script>
+(() => {
+  const STORAGE_KEY = 'app-factory-l-system-tree-v1';
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const W = cv.width, H = cv.height;
+
+  const PRESETS = [
+    { name: '🌳 一般木', axiom: 'F', rules: { F: 'FF+[+F-F-F]-[-F+F+F]' }, iter: 4, angle: 22.5, start: 'bottom', initLen: 8 },
+    { name: '🌿 シダ', axiom: 'X', rules: { X: 'F+[[X]-X]-F[-FX]+X', F: 'FF' }, iter: 5, angle: 25, start: 'bottom', initLen: 4 },
+    { name: '❄️ 雪結晶', axiom: 'F++F++F', rules: { F: 'F-F++F-F' }, iter: 4, angle: 60, start: 'center', initLen: 6 },
+    { name: '〰️ コッホ曲線', axiom: 'F', rules: { F: 'F+F-F-F+F' }, iter: 4, angle: 90, start: 'left', initLen: 6 },
+    { name: '🔲 ペアノ曲線', axiom: 'X', rules: { X: 'XFYFX+F+YFXFY-F-XFYFX', Y: 'YFXFY-F-XFYFX+F+YFXFY' }, iter: 3, angle: 90, start: 'left', initLen: 8 }
+  ];
+
+  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+  let presetIdx = saved.presetIdx ?? 0;
+  let iter = saved.iter ?? 4;
+  let angle = saved.angle ?? 25;
+  let lineWidth = saved.lineWidth ?? 1.5;
+  let color = saved.color ?? '#86efac';
+
+  const $ = (id) => document.getElementById(id);
+  const iterEl = $('iter'), angEl = $('ang'), lwEl = $('lw'), colorEl = $('color');
+  const iterVal = $('iterVal'), angVal = $('angVal'), lwVal = $('lwVal');
+
+  iterEl.value = iter; angEl.value = angle; lwEl.value = lineWidth; colorEl.value = color;
+  updateLabels();
+
+  function updateLabels() {
+    iterVal.textContent = iter;
+    angVal.textContent = (+angle).toFixed(1);
+    lwVal.textContent = (+lineWidth).toFixed(1);
+  }
+
+  function save() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ presetIdx, iter, angle, lineWidth, color }));
+  }
+
+  function expand(axiom, rules, n) {
+    let s = axiom;
+    for (let i = 0; i < n; i++) {
+      let next = '';
+      for (const c of s) next += rules[c] ?? c;
+      s = next;
+      if (s.length > 250000) break; // safety guard
+    }
+    return s;
+  }
+
+  function computeBounds(str, angleDeg, len) {
+    // First pass: find bounds with unit operations
+    const rad = angleDeg * Math.PI / 180;
+    let x = 0, y = 0, theta = -Math.PI / 2; // up
+    const stack = [];
+    let minX = 0, maxX = 0, minY = 0, maxY = 0;
+    for (const c of str) {
+      if (c === 'F' || c === 'G') {
+        x += Math.cos(theta) * len;
+        y += Math.sin(theta) * len;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      } else if (c === '+') theta += rad;
+      else if (c === '-') theta -= rad;
+      else if (c === '[') stack.push([x, y, theta]);
+      else if (c === ']') { const s = stack.pop(); if (s) { x=s[0]; y=s[1]; theta=s[2]; } }
+    }
+    return { minX, maxX, minY, maxY };
+  }
+
+  function render() {
+    const preset = PRESETS[presetIdx];
+    ctx.fillStyle = '#0b1020';
+    ctx.fillRect(0, 0, W, H);
+
+    const str = expand(preset.axiom, preset.rules, iter);
+    const baseLen = 10;
+    const bounds = computeBounds(str, angle, baseLen);
+    const bw = bounds.maxX - bounds.minX || 1;
+    const bh = bounds.maxY - bounds.minY || 1;
+    const margin = 30;
+    const scale = Math.min((W - margin * 2) / bw, (H - margin * 2) / bh);
+    const len = baseLen * scale;
+
+    // Translate so bounds fit in canvas
+    let originX = margin - bounds.minX * scale;
+    let originY = margin - bounds.minY * scale;
+
+    ctx.save();
+    ctx.translate(originX, originY);
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+
+    const rad = angle * Math.PI / 180;
+    let x = 0, y = 0, theta = -Math.PI / 2;
+    const stack = [];
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    let segments = 0;
+    const maxSegments = 200000;
+    for (const c of str) {
+      if (segments > maxSegments) break;
+      if (c === 'F' || c === 'G') {
+        const nx = x + Math.cos(theta) * len;
+        const ny = y + Math.sin(theta) * len;
+        ctx.lineTo(nx, ny);
+        x = nx; y = ny;
+        segments++;
+      } else if (c === '+') theta += rad;
+      else if (c === '-') theta -= rad;
+      else if (c === '[') stack.push([x, y, theta]);
+      else if (c === ']') {
+        const s = stack.pop();
+        if (s) { x=s[0]; y=s[1]; theta=s[2]; ctx.moveTo(x, y); }
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+    save();
+  }
+
+  iterEl.addEventListener('input', () => { iter = +iterEl.value; updateLabels(); render(); });
+  angEl.addEventListener('input', () => { angle = +angEl.value; updateLabels(); render(); });
+  lwEl.addEventListener('input', () => { lineWidth = +lwEl.value; updateLabels(); render(); });
+  colorEl.addEventListener('input', () => { color = colorEl.value; render(); });
+  $('generate').addEventListener('click', render);
+  $('reset').addEventListener('click', () => {
+    iter = 4; angle = 25; lineWidth = 1.5; color = '#86efac'; presetIdx = 0;
+    iterEl.value = iter; angEl.value = angle; lwEl.value = lineWidth; colorEl.value = color;
+    updatePresetButtons();
+    updateLabels();
+    render();
+  });
+
+  const presetsEl = $('presets');
+  function updatePresetButtons() {
+    [...presetsEl.children].forEach((b, i) => {
+      b.className = 'text-left px-3 py-2 rounded-lg font-bold text-sm transition ' +
+        (i === presetIdx ? 'bg-emerald-500 text-white' : 'bg-slate-700 hover:bg-emerald-700 text-emerald-100');
+    });
+  }
+  PRESETS.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.textContent = p.name;
+    b.setAttribute('aria-label', `プリセット: ${p.name}`);
+    b.addEventListener('click', () => {
+      presetIdx = i;
+      iter = p.iter; angle = p.angle;
+      iterEl.value = iter; angEl.value = angle;
+      updateLabels();
+      updatePresetButtons();
+      render();
+    });
+    presetsEl.appendChild(b);
+  });
+  updatePresetButtons();
+  render();
+})();
+</script>
+</body>
+</html>
